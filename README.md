@@ -1,10 +1,6 @@
 # NestedText
 
-Please see [NestedText] for more information about this format.
-
-In brief, it allows software to have data stored as text, similar to YAML and JSON, but without the ambiguity and quoting that's necessary with either one of those.
-
-Here's a short example.
+Parse and write [NestedText], a human-friendly data format. It is similar to YAML and JSON, but without the ambiguity and quoting. All values are strings, lists, or dictionaries.
 
 ```
 Katheryn McDaniel:
@@ -21,58 +17,76 @@ Katheryn McDaniel:
         - board member
 ```
 
-This is a native JavaScript implementation of NestedText. There is also [@rmw/nestedtext](https://www.npmjs.com/package/@rmw/nestedtext), which is much heavier (about 2 megs of WASM).
+This is a native JavaScript implementation, under 10 KB minified. It is tested against the [official test suite](https://github.com/KenKundert/nestedtext_tests) for NestedText 3.8.
 
 
-## API
+## Install
 
-Start by loading the library. Choose your favorite method.
-
-```js
-// CommonJS
-const NestedText = require('nestedtext').NestedText;
+```sh
+npm install nestedtext
 ```
 
 ```js
 // Modules
-import NestedText from 'nestedtext';
-
-// Alternately, load just the parts you need. This is the best for tree-shaking.
 import { dump, load } from 'nestedtext';
+
+// CommonJS, Node.js 22.12 or newer
+const { dump, load } = require('nestedtext');
 ```
 
 ```html
-<!-- Browser, HTML, loaded as window.NestedText -->
+<!-- Browser, loaded as window.NestedText -->
 <script src="https://unpkg.com/nestedtext"></script>
-```
 
-```html
 <!-- Browser, loaded as a module -->
-<script>
-import NestedText from 'https://unpkg.com/inject-hooks?module';
-
-// Or just load the parts you need
-import { dump, load } from 'https://unpkg.com/inject-hooks?module';
+<script type="module">
+import { dump, load } from 'https://unpkg.com/nestedtext/dist/nestedtext.min.mjs';
 </script>
 ```
 
 
-### `NestedText.load(input: string)`
+## API
 
-Convert [NestedText] to native data structures.
+```js
+load('name: Katheryn\nroles:\n    - president');
+// { name: 'Katheryn', roles: ['president'] }
 
-### `NestedText.loadMin(input: string)`
+dump({ name: 'Katheryn', roles: ['president'] });
+// 'name: Katheryn\nroles:\n    - president\n'
+```
 
-Convert [Minimal NestedText](https://nestedtext.org/en/stable/minimal-nestedtext.html) to native data structures. This uses significantly less verbose error messages to help with minifying the bundle size when using `loadMin`.
 
-### `NestedText.dump(input: string, options: DumpOptions)`
+### `load(input: string)`
 
-Convert native data to NestedText.
+Converts [NestedText] to strings, arrays, and objects. Returns `null` when there is no data. Invalid input throws an `Error` with `lineno` and `colno` properties, which start at zero. `colno` can be `null`.
 
-The options can have the following properties:
 
-* `indent`: What to use for indent. This must contain only spaces and must contain at least one space, otherwise it generates invalid NestedText. Defaults to four spaces to match the official tests.
-* `newline`: The newline character to use. Defaults to `\n`.
+### `loadMin(input: string)`
+
+The same for [Minimal NestedText](https://nestedtext.org/en/stable/minimal-nestedtext.html), which has no inline values and no multiline keys. The code is smaller because error messages have only the line and column.
+
+
+### `dump(value, options?)`
+
+Converts strings, arrays, and objects to NestedText. Any other type of value throws an `Error` whose `culprit` property is the key or value that failed. Newlines in strings are always read back as `\n`.
+
+* `indent`: One or more spaces. Defaults to four spaces.
+* `newline`: Defaults to `\n`.
+
+
+## Development
+
+```sh
+git clone --recurse-submodules https://github.com/fidian/nestedtext.git
+npm install
+npm test
+npm run build
+```
+
+
+## License
+
+[MIT](LICENSE)
 
 
 [NestedText]: https://nestedtext.org/

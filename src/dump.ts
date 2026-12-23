@@ -18,6 +18,17 @@ function hasNewlines(content: string) {
     return content.includes("\n") || content.includes("\r");
 }
 
+// Keys that would be read as something else, or trimmed, when written as
+// `key: value`.
+function needsMultilineKey(key: string): boolean {
+    return (
+        key === "" ||
+        hasNewlines(key) ||
+        /^[[{#\s]|\s$/.test(key) ||
+        /[-#>:] /.test(key)
+    );
+}
+
 function mapLines(content: string, indent: string, options: DumpOptions, token: string): string {
     const lines = content.split(/\r?\n|\r/);
 
@@ -98,7 +109,7 @@ function dumpObject(
 
     return Object.entries(value)
         .map(([key, item]) => {
-            if (hasNewlines(key) || key === '' || /^[[{\s]/.test(key) || /[-#>:] /.test(key)) {
+            if (needsMultilineKey(key)) {
                 const keyStr = mapLines(key, indent, options, ':');
                 const valueStr = dumpValue(
                     item,

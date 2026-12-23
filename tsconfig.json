@@ -7,7 +7,11 @@
         "declaration": true,
         "experimentalDecorators": true,
         "inlineSources": true,
-        "lib": ["esnext", "dom", "dom.iterable"],
+        "lib": [
+            "esnext",
+            "dom",
+            "dom.iterable"
+        ],
         "module": "esNext",
         "noFallthroughCasesInSwitch": true,
         "noImplicitAny": true,
@@ -18,12 +22,16 @@
         "noUnusedParameters": true,
         "outDir": "dist",
         "removeComments": true,
-        "rootDir": "./src",
         "sourceMap": true,
         "strict": true,
         "target": "esnext",
-        "types": ["node"],
+        "types": [
+            "node"
+        ],
         "useDefineForClassFields": false
     },
-    "include": ["src/**/*.ts", "tests/**/*.ts"]
+    "include": [
+        "src/**/*.ts",
+        "tests/**/*.ts"
+    ]
 }

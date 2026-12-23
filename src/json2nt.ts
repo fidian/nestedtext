@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/usr/bin/env node
 
 import { dump } from './dump.js';
 import readInput from 'read-input';

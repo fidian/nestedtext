@@ -1,4 +1,12 @@
 import { NestedText, NestedTextParseError, NestedTextList, NestedTextDict } from "./types.js";
+import {
+    endOfLine,
+    hasKey,
+    isNewlineOrEnd,
+    isWhitespace,
+    setKey,
+    stripByteOrderMark
+} from "./util.js";
 
 enum ParsedLineType {
     BLANK = "B",
@@ -18,10 +26,12 @@ interface ParsedLine {
     nextIndex: number;
     startIndex: number; // Start of line
     type: ParsedLineType;
-    value: NestedText | null;
+    value: NestedText;
 }
 
 export function load(input: string): NestedText | null {
+    input = stripByteOrderMark(input);
+
     let parsed: ParsedLine = {
         column: 1,
         indent: 0,
@@ -31,9 +41,9 @@ export function load(input: string): NestedText | null {
         type: ParsedLineType.BLANK,
         value: ""
     };
-    const lines = [];
+    const parsedLines: ParsedLine[] = [];
 
-    // Pass 1: parse lines into a data structure
+    // Pass 1: parse lines into a data structure, skipping comments and blanks
     do {
         parsed = parseLine(
             input,
@@ -41,27 +51,26 @@ export function load(input: string): NestedText | null {
             parsed.line + 1,
             parsed.column
         );
-        lines.push(parsed);
+
+        if (
+            parsed.type !== ParsedLineType.BLANK &&
+            parsed.type !== ParsedLineType.COMMENT
+        ) {
+            parsedLines.push(parsed);
+        }
     } while (parsed.nextIndex < input.length);
 
-    // Pass 2: remove comments and blank lines
+    // Pass 2: combine multi-line tokens into one and detect indentation problems
+    const lines: ParsedLine[] = [];
 
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-        if (
-            lines[i].type === ParsedLineType.BLANK ||
-            lines[i].type === ParsedLineType.COMMENT
-        ) {
-            lines.splice(i, 1);
-        }
-    }
-
-    // Pass 3: combine multi-line tokens into one and detect indentation problems
-    let i = 0;
-
-    while (i < lines.length - 1) {
-        const before = lines[i];
-        const after = lines[i + 1];
+    for (const after of parsedLines) {
+        const before = lines[lines.length - 1];
         let merge = false;
+
+        if (!before) {
+            lines.push(after);
+            continue;
+        }
 
         if (before.type === ParsedLineType.KEY_ITEM) {
             if (after.indent < before.indent) {
@@ -72,18 +81,11 @@ export function load(input: string): NestedText | null {
                 );
             }
 
-            if (after.type === before.type) {
-                if (before.indent > after.indent) {
-                    throwError(
-                        after.startIndex,
-                        after,
-                        "Unexpected indentation"
-                    );
-                }
-
-                if (before.indent === after.indent) {
-                    merge = true;
-                }
+            if (
+                after.type === before.type &&
+                before.indent === after.indent
+            ) {
+                merge = true;
             }
         }
 
@@ -104,6 +106,18 @@ export function load(input: string): NestedText | null {
             }
 
             merge = true;
+        }
+
+        if (
+            before.type === ParsedLineType.DICTIONARY_ITEM &&
+            before.indent < after.indent &&
+            before.value
+        ) {
+            throwError(
+                after.startIndex + before.indent,
+                after,
+                "Unexpected indentation"
+            );
         }
 
         if (before.type === ParsedLineType.LIST_ITEM) {
@@ -133,16 +147,13 @@ export function load(input: string): NestedText | null {
 
         if (merge) {
             before.value += "\n" + after.value;
-            lines.splice(i + 1, 1);
         } else {
-            i += 1;
+            lines.push(after);
         }
     }
 
-    let result = null;
-
     if (!lines.length) {
-        return result;
+        return null;
     }
 
     if (lines[0].indent) {
@@ -156,19 +167,28 @@ export function load(input: string): NestedText | null {
             throwError(null, lines[1], "Unexpected line after inline");
         }
 
-        result = lines[0].value;
-    } else if (lines[0].type === ParsedLineType.STRING_ITEM) {
-        result = lines[0].value;
-    } else {
-        result = collect(lines, 0);
+        return lines[0].value;
+    }
 
-        if (lines.length) {
-            throwError(
-                null,
-                lines[0],
-                "Unexpected line after dictionary or list"
-            );
+    if (lines[0].type === ParsedLineType.STRING_ITEM) {
+        if (lines.length > 1) {
+            throwError(lines[1].startIndex, lines[1], "Unexpected line after string");
         }
+
+        return lines[0].value;
+    }
+
+    // The lines are consumed from the end because removing the first element of
+    // a large array is slow.
+    lines.reverse();
+    const result = collect(lines, 0);
+
+    if (lines.length) {
+        throwError(
+            null,
+            peek(lines),
+            "Unexpected line after dictionary or list"
+        );
     }
 
     return result;
@@ -212,42 +232,28 @@ function parseLine(
     }
 
     if (input[index] === ">" && (input[index + 1] === " " || isNewlineOrEnd(input[index + 1]))) {
-        return parseStringItem(input, index, result);
+        return parseSymbolItem(input, index, result, ParsedLineType.STRING_ITEM);
     }
 
     if (
         input[index] === "-" &&
         (input[index + 1] === " " || isNewlineOrEnd(input[index + 1]))
     ) {
-        return parseListItem(input, index, result);
+        return parseSymbolItem(input, index, result, ParsedLineType.LIST_ITEM);
     }
 
     if (
         input[index] === ":" &&
         (input[index + 1] === " " || isNewlineOrEnd(input[index + 1]))
     ) {
-        return parseKeyItem(input, index, result);
+        return parseSymbolItem(input, index, result, ParsedLineType.KEY_ITEM);
     }
 
     if (input[index] === "[" || input[index] === "{") {
         return parseInline(input, index, result);
     }
 
-    if (input[index]) {
-        return parseDictionaryItem(input, index, result);
-    }
-
-    result.value = null;
-
-    return result;
-}
-
-function isNewlineOrEnd(char: string): boolean {
-    return char === "\r" || char === "\n" || !char;
-}
-
-function isWhitespace(char: string): boolean {
-    return /\s/.test(char);
+    return parseDictionaryItem(input, index, result);
 }
 
 function throwError(
@@ -292,91 +298,23 @@ function parseComment(
     result: ParsedLine
 ): ParsedLine {
     result.type = ParsedLineType.COMMENT;
-    index += 1;
 
-    while (!isNewlineOrEnd(input[index])) {
-        index += 1;
-    }
-
-    return conclude(input, index, result);
+    return conclude(input, endOfLine(input, index), result);
 }
 
-function parseStringItem(
+// List, string, and multiline key items. The index is at the leading symbol,
+// which is known to be followed by a space or the end of the line.
+function parseSymbolItem(
     input: string,
     index: number,
-    result: ParsedLine
+    result: ParsedLine,
+    type: ParsedLineType
 ): ParsedLine {
-    result.type = ParsedLineType.STRING_ITEM;
-    index += 1;
+    const end = endOfLine(input, index);
+    result.type = type;
+    result.value = input.slice(index + 2, end);
 
-    if (isNewlineOrEnd(input[index])) {
-        return conclude(input, index, result);
-    }
-
-    if (input[index] !== " ") {
-        throwError(index, result, "Expected space after '>'");
-    }
-
-    index += 1;
-
-    while (!isNewlineOrEnd(input[index])) {
-        result.value += input[index];
-        index += 1;
-    }
-
-    return conclude(input, index, result);
-}
-
-function parseListItem(
-    input: string,
-    index: number,
-    result: ParsedLine
-): ParsedLine {
-    result.type = ParsedLineType.LIST_ITEM;
-    index += 1;
-
-    if (isNewlineOrEnd(input[index])) {
-        return conclude(input, index, result);
-    }
-
-    if (input[index] !== " ") {
-        throwError(index, result, "Expected space after '-'");
-    }
-
-    index += 1;
-
-    while (!isNewlineOrEnd(input[index])) {
-        result.value += input[index];
-        index += 1;
-    }
-
-    return conclude(input, index, result);
-}
-
-function parseKeyItem(
-    input: string,
-    index: number,
-    result: ParsedLine
-): ParsedLine {
-    result.type = ParsedLineType.KEY_ITEM;
-    index += 1;
-
-    if (isNewlineOrEnd(input[index])) {
-        return conclude(input, index, result);
-    }
-
-    if (input[index] !== " ") {
-        throwError(index, result, "Expected space after ':'");
-    }
-
-    index += 1;
-
-    while (!isNewlineOrEnd(input[index])) {
-        result.value += input[index];
-        index += 1;
-    }
-
-    return conclude(input, index, result);
+    return conclude(input, end, result);
 }
 
 function isDictionaryKeyChar(char: string, next: string): boolean {
@@ -399,196 +337,149 @@ function parseDictionaryItem(
     result: ParsedLine
 ): ParsedLine {
     result.type = ParsedLineType.DICTIONARY_ITEM;
-    let key = "";
+    const start = index;
 
     while (isDictionaryKeyChar(input[index], input[index + 1])) {
-        key += input[index];
         index += 1;
     }
 
-    result.key = key.trim();
+    result.key = input.slice(start, index).trim();
 
     if (input[index] !== ":") {
         throwError(result.startIndex + result.indent, result, "Expected ':'");
     }
 
-    index += 1;
+    const end = endOfLine(input, index);
+    result.value = input.slice(index + 2, end);
 
-    if (input[index] === " ") {
-        index += 1;
-
-        while (!isNewlineOrEnd(input[index])) {
-            result.value += input[index];
-            index += 1;
-        }
-    } else if (!isNewlineOrEnd(input[index])) {
-        throwError(index, result, "Expected space after key");
-    } else {
-        result.value = null;
-    }
-
-    return conclude(input, index, result);
+    return conclude(input, end, result);
 }
 
+interface InlineContainer {
+    close: string;
+    key: string; // For dictionaries only
+    value: NestedTextList | NestedTextDict;
+}
+
+function openInline(char: string): InlineContainer {
+    return char === "["
+        ? { close: "]", key: "", value: [] }
+        : { close: "}", key: "", value: {} };
+}
+
+// Uses its own stack instead of recursion so that deeply nested input can not
+// overflow the call stack.
 function parseInline(
     input: string,
     index: number,
     result: ParsedLine
 ): ParsedLine {
+    const parents: InlineContainer[] = [];
+    let current = openInline(input[index]);
+    let isDone = false;
     result.type = ParsedLineType.INLINE;
-
-    if (input[index] === "[") {
-        const { value, nextIndex } = parseInlineList(input, index, result);
-        result.value = value;
-        result.nextIndex = nextIndex;
-    } else {
-        const { value, nextIndex } = parseInlineDict(input, index, result);
-        result.value = value;
-        result.nextIndex = nextIndex;
-    }
-
-    if (!isNewlineOrEnd(input[result.nextIndex])) {
-        throwError(result.nextIndex, result, "Expected newline or end of file");
-    }
-
-    return conclude(input, result.nextIndex, result);
-}
-
-function parseInlineList(
-    input: string,
-    index: number,
-    result: ParsedLine
-): { value: NestedTextList; nextIndex: number } {
-    const value: NestedTextList = [];
+    result.value = current.value;
     index += 1;
 
-    if (input[index] === "]") {
-        return { value, nextIndex: index + 1 };
+    if (input[index] === current.close) {
+        index = skipInlineWhitespace(input, index + 1);
+        isDone = true;
     }
 
-    while (true) {
-        const { str, nextIndex } = parseInlineString(input, index, ",[]{}");
-        let v: NestedText = str;
+    while (!isDone) {
+        const isList = Array.isArray(current.value);
+
+        if (!isList) {
+            const { str, nextIndex } = parseInlineString(input, index, ",[]{}:");
+
+            if (input[nextIndex] !== ":") {
+                throwError(nextIndex, result, "Expected ':'");
+            }
+
+            if (hasKey(current.value as NestedTextDict, str)) {
+                throwError(index, result, `Duplicate key '${str}'`);
+            }
+
+            current.key = str;
+            index = nextIndex + 1;
+        }
+
+        const { str, nextIndex } = parseInlineString(
+            input,
+            index,
+            isList ? ",[]{}" : ",[]{}:"
+        );
+        let value: NestedText = str;
         index = nextIndex;
 
-        if (input[index] === "[" && !str) {
-            const { value: inlineList, nextIndex } = parseInlineList(
-                input,
-                index,
-                result
-            );
-            index = nextIndex;
-            v = inlineList;
-        } else if (input[index] === "{" && !str) {
-            const { value: inlineDict, nextIndex } = parseInlineDict(
-                input,
-                index,
-                result
-            );
-            index = nextIndex;
-            v = inlineDict;
-        } else if ("[{}".indexOf(input[index]) >= 0) {
+        if (!str && (input[index] === "[" || input[index] === "{")) {
+            const child = openInline(input[index]);
+            index += 1;
+
+            if (input[index] !== child.close) {
+                parents.push(current);
+                current = child;
+                continue;
+            }
+
+            index = skipInlineWhitespace(input, index + 1);
+            value = child.value;
+        } else if (
+            input[index] !== current.close &&
+            "[]{}".includes(input[index])
+        ) {
             throwError(index, result, `Unexpected '${input[index]}'`);
         }
 
-        value.push(v);
+        addInlineValue(current, value);
 
-        if (input[index] === "]") {
-            index += 1;
+        // Several containers may close in a row.
+        while (!isDone && input[index] === current.close) {
+            index = skipInlineWhitespace(input, index + 1);
+            const parent = parents.pop();
 
-            while (
-                isWhitespace(input[index]) &&
-                !isNewlineOrEnd(input[index])
-            ) {
-                index += 1;
+            if (parent) {
+                addInlineValue(parent, current.value);
+                current = parent;
+            } else {
+                isDone = true;
+            }
+        }
+
+        if (!isDone) {
+            if (input[index] !== ",") {
+                throwError(
+                    index,
+                    result,
+                    `Expected ',' or '${current.close}'`
+                );
             }
 
-            return { value, nextIndex: index };
+            index += 1;
         }
+    }
 
-        if (input[index] !== ",") {
-            throwError(index, result, "Expected ',' or ']'");
-        }
+    if (!isNewlineOrEnd(input[index])) {
+        throwError(index, result, "Expected newline or end of file");
+    }
 
-        index += 1;
+    return conclude(input, index, result);
+}
+
+function addInlineValue(container: InlineContainer, value: NestedText) {
+    if (Array.isArray(container.value)) {
+        container.value.push(value);
+    } else {
+        setKey(container.value, container.key, value);
     }
 }
 
-function parseInlineDict(
-    input: string,
-    index: number,
-    result: ParsedLine
-): { value: NestedTextDict; nextIndex: number } {
-    const value: NestedTextDict = {};
-    const prohibited = ",[]{}:";
-    index += 1;
-
-    if (input[index] === "}") {
-        return { value, nextIndex: index + 1 };
-    }
-
-    while (true) {
-        const { str: key, nextIndex: next1 } = parseInlineString(
-            input,
-            index,
-            prohibited
-        );
-        index = next1;
-
-        if (input[index] !== ":") {
-            throwError(index, result, "Expected ':'");
-        }
-
-        index += 1;
-        const { str, nextIndex: next2 } = parseInlineString(
-            input,
-            index,
-            prohibited
-        );
-        index = next2;
-        let v: NestedText = str;
-
-        if (input[index] === "[" && !str) {
-            const { value: inlineArray, nextIndex } = parseInlineList(
-                input,
-                index,
-                result
-            );
-            index = nextIndex;
-            v = inlineArray;
-        } else if (input[index] === "{" && !str) {
-            const { value: inlineDict, nextIndex } = parseInlineDict(
-                input,
-                index,
-                result
-            );
-            index = nextIndex;
-            v = inlineDict;
-        } else if ("[]{".indexOf(input[index]) >= 0) {
-            throwError(index, result, `Unexpected '${input[index]}'`);
-        }
-
-        value[key] = v;
-
-        if (input[index] === "}") {
-            index += 1;
-
-            while (
-                isWhitespace(input[index]) &&
-                !isNewlineOrEnd(input[index])
-            ) {
-                index += 1;
-            }
-
-            return { value, nextIndex: index };
-        }
-
-        if (input[index] !== ",") {
-            throwError(index, result, "Expected ',' or '}'");
-        }
-
+function skipInlineWhitespace(input: string, index: number): number {
+    while (isWhitespace(input[index]) && !isNewlineOrEnd(input[index])) {
         index += 1;
     }
+
+    return index;
 }
 
 function parseInlineString(
@@ -596,38 +487,41 @@ function parseInlineString(
     index: number,
     prohibited: string
 ): { str: string; nextIndex: number } {
-    let value = "";
+    const start = index;
 
     while (
-        prohibited.indexOf(input[index]) === -1 &&
-        !isNewlineOrEnd(input[index])
+        !isNewlineOrEnd(input[index]) &&
+        !prohibited.includes(input[index])
     ) {
-        value += input[index];
         index += 1;
     }
 
-    return { str: value.trim(), nextIndex: index };
+    return { str: input.slice(start, index).trim(), nextIndex: index };
+}
+
+function peek(lines: ParsedLine[]): ParsedLine {
+    return lines[lines.length - 1];
 }
 
 function collect(lines: ParsedLine[], indentLevel: number): NestedText {
     let result: NestedText;
 
-    if (lines[0].type === ParsedLineType.LIST_ITEM) {
+    if (peek(lines).type === ParsedLineType.LIST_ITEM) {
         result = collectIntoList(lines, indentLevel);
     } else if (
-        lines[0].type === ParsedLineType.DICTIONARY_ITEM ||
-        lines[0].type === ParsedLineType.KEY_ITEM
+        peek(lines).type === ParsedLineType.DICTIONARY_ITEM ||
+        peek(lines).type === ParsedLineType.KEY_ITEM
     ) {
         result = collectIntoDictionary(lines, indentLevel);
     } else if (
-        lines[0].type === ParsedLineType.STRING_ITEM ||
-        lines[0].type === ParsedLineType.INLINE
+        peek(lines).type === ParsedLineType.STRING_ITEM ||
+        peek(lines).type === ParsedLineType.INLINE
     ) {
-        result = lines.shift()!.value!;
+        result = lines.pop()!.value;
     } else {
         throwError(
-            lines[0].startIndex,
-            lines[0],
+            peek(lines).startIndex,
+            peek(lines),
             "Expected dictionary, list, string, or inline"
         );
     }
@@ -642,26 +536,25 @@ function collectIntoList(
     const result: NestedTextList = [];
 
     while (lines.length) {
-        const line = lines[0];
+        const line = peek(lines);
 
         if (line.indent < indentLevel) {
             return result;
         }
 
         if (line.type !== ParsedLineType.LIST_ITEM) {
-            console.log(JSON.stringify(line), indentLevel);
             throwError(line.startIndex, line, "Expected list item");
         }
 
-        let v = lines.shift()!.value!;
+        let v = lines.pop()!.value;
 
-        if (!v && lines[0] && lines[0].indent > line.indent) {
-            v = collect(lines, lines[0].indent);
+        if (!v && peek(lines) && peek(lines).indent > line.indent) {
+            v = collect(lines, peek(lines).indent);
 
-            if (lines[0] && lines[0].indent > indentLevel) {
+            if (peek(lines) && peek(lines).indent > indentLevel) {
                 throwError(
-                    lines[0].startIndex,
-                    lines[0],
+                    peek(lines).startIndex,
+                    peek(lines),
                     "Unexpected indentation"
                 );
             }
@@ -680,49 +573,57 @@ function collectIntoDictionary(
     const result: NestedTextDict = {};
 
     while (lines.length) {
-        if (lines[0].indent < indentLevel) {
+        if (peek(lines).indent < indentLevel) {
             return result;
         }
 
-        if (lines[0].indent === indentLevel) {
-            let keyLine = lines[0];
-            let key = null;
-            let value = null;
+        if (peek(lines).indent === indentLevel) {
+            let keyLine = peek(lines);
+            let key: string;
+            let value: NestedText = "";
 
-            if (lines[0].type === ParsedLineType.DICTIONARY_ITEM) {
-                lines.shift();
+            if (peek(lines).type === ParsedLineType.DICTIONARY_ITEM) {
+                lines.pop();
                 key = keyLine.key!;
                 value = keyLine.value;
-            } else if (lines[0].type === ParsedLineType.KEY_ITEM) {
-                lines.shift();
-                key = keyLine.value! as string;
+            } else if (peek(lines).type === ParsedLineType.KEY_ITEM) {
+                lines.pop();
+                key = keyLine.value as string;
+
+                if (!peek(lines) || peek(lines).indent <= indentLevel) {
+                    throwError(
+                        keyLine.startIndex + keyLine.indent,
+                        keyLine,
+                        "Expected value"
+                    );
+                }
             } else {
                 throwError(
-                    lines[0].startIndex,
-                    lines[0],
+                    peek(lines).startIndex,
+                    peek(lines),
                     "Expected dictionary key"
                 );
             }
 
-            if (value === null && lines[0] && lines[0].indent > indentLevel) {
-                value = collect(lines, lines[0].indent);
+            if (!value && peek(lines) && peek(lines).indent > indentLevel) {
+                value = collect(lines, peek(lines).indent);
 
-                if (lines[0] && lines[0].indent > indentLevel) {
+                if (peek(lines) && peek(lines).indent > indentLevel) {
                     throwError(
-                        lines[0].startIndex,
-                        lines[0],
+                        peek(lines).startIndex,
+                        peek(lines),
                         "Unexpected indentation"
                     );
                 }
             }
 
-            if (result.hasOwnProperty(key)) {
+            if (hasKey(result, key)) {
                 throwError(keyLine.startIndex + keyLine.indent, keyLine, `Duplicate key '${key}'`);
             }
 
-            result[key] = value || "";
+            setKey(result, key, value);
         } else {
-            throwError(lines[0].startIndex, lines[0], "Unexpected indentation");
+            throwError(peek(lines).startIndex, peek(lines), "Unexpected indentation");
         }
     }
 
