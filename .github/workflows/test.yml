@@ -26,3 +26,19 @@ jobs:
             - run: npx tsc --noEmit
             - run: npm run coverage
             - run: npm run build
+    windows:
+        runs-on: windows-latest
+        defaults:
+            run:
+                shell: bash
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+            # The build script needs bash.
+            - run: npm config set script-shell bash
+            - run: npm ci
+            - run: npx tsx --test tests/packed.test.ts

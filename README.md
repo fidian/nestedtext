@@ -74,6 +74,24 @@ Converts strings, arrays, and objects to NestedText. Any other type of value thr
 * `newline`: Defaults to `\n`.
 
 
+## Commands
+
+`nt2json` converts [NestedText] to JSON and `json2nt` converts JSON to [NestedText]. They read a file or standard input, and write to standard output.
+
+```sh
+npm install --global nestedtext
+
+nt2json config.nt > config.json
+json2nt config.json > config.nt
+curl https://example.com/data.json | json2nt
+
+# Without installing
+npx --package nestedtext nt2json config.nt
+```
+
+JSON for `json2nt` can have only strings, arrays, and objects. Errors are written to standard error, with an exit status of 1. The Python package `nestedtextto` has commands with the same names.
+
+
 ## Development
 
 ```sh

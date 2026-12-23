@@ -35,8 +35,8 @@ test("nt2json", () => {
 });
 
 test("json2nt", () => {
-    assert.strictEqual(run("json2nt", '{"a":"b"}').stdout.trim(), "a: b");
-    assert.strictEqual(runFile("json2nt", '{"a":"b"}').stdout.trim(), "a: b");
+    assert.strictEqual(run("json2nt", '{"a":"b"}').stdout, "a: b\n");
+    assert.strictEqual(runFile("json2nt", '\ufeff{"a":"b"}').stdout, "a: b\n");
     assert.strictEqual(run("json2nt", '{"a":1}').status, 1);
     assert.match(run("json2nt", '{"a":1}', "1").stderr, /\n +at /);
 });

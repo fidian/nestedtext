@@ -1,24 +1,13 @@
 #!/usr/bin/env node
 
+import { run } from './cli.js';
 import { dump } from './dump.js';
-import readInput from 'read-input';
+import { stripByteOrderMark } from './util.js';
 
-const files = [];
-
-if (process.argv.length > 2) {
-    files.push(process.argv[2]);
-}
-
-readInput(files).then((res) => {
-    const input = JSON.parse(res.files[0].data.toString());
-    const output = dump(input);
-    console.log(output);
-}).catch((err) => {
-    console.error(err.message);
-
-    if (process.env.DEBUG) {
-        console.error(err.stack);
-    }
-
-    process.exit(1);
+run({
+    name: 'json2nt',
+    from: 'JSON',
+    to: 'NestedText',
+    // The final newline is added when the result is written.
+    convert: (input) => dump(JSON.parse(stripByteOrderMark(input))).replace(/\n$/, '')
 });
